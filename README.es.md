@@ -96,9 +96,9 @@ module.exports = defineConfig({
 | `clientId` | Si | App ID del panel de Wompi |
 | `clientSecret` | Si | API Secret para autenticacion OAuth |
 | `apiSecret` | Si | API Secret para validacion HMAC de webhooks |
-| `sandbox` | No | `true` para modo desarrollo (default: `true`) |
+| `sandbox` | No | Usa `false` en produccion para rechazar transacciones de prueba (negocio de Wompi en modo desarrollo). Default: `true` |
 | `defaultRedirectUrl` | No | URL a donde se redirige al cliente despues del pago |
-| `defaultWebhookUrl` | No | URL del webhook para notificaciones de pago |
+| `defaultWebhookUrl` | Recomendado | URL del webhook para notificaciones de pago. Wompi exige que cada enlace tenga URL de webhook o correos de notificacion |
 | `defaultFormaPago` | No | Sobreescribe cuales metodos de pago estan habilitados en la pagina de pago |
 
 Por defecto se habilitan tarjeta, Puntos Agricola, cuotas, Bitcoin y QuickPay. Nequi se activa de forma explicita:
@@ -149,6 +149,8 @@ Una sesion de pago solo se autoriza despues de que el plugin consulta el Enlace 
 - Si el cliente aun no ha pagado, la sesion queda en `pending` y completar el carrito falla. Reintenta cuando el pago este hecho.
 - Si no se puede consultar a Wompi, la autorizacion lanza un error en lugar de asumir exito.
 - Wompi cobra al momento del pago, por lo que una transaccion aprobada se registra en Medusa como capturada.
+- Si el monto aprobado es menor al monto de la sesion, la sesion queda en `error` y se registra en el log para revision manual.
+- Con `sandbox: false`, la transaccion ademas debe ser real (`esReal`, y `EsProductiva` en webhooks). Usalo en produccion para que un negocio que quedo en modo desarrollo no genere pedidos pagados con tarjetas de prueba.
 
 ### API del Store
 

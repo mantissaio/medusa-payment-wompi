@@ -19,7 +19,7 @@ const mockClient = () => ({
   getBusinessInfo: jest.fn(),
 });
 
-const buildService = () => {
+const buildService = (overrides: Record<string, unknown> = {}) => {
   const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() } as any;
   const container = { logger };
   const options = {
@@ -29,6 +29,7 @@ const buildService = () => {
     sandbox: true,
     defaultWebhookUrl: "https://example.com/hooks/payment/wompi_wompi",
     defaultRedirectUrl: "https://example.com/checkout/confirm",
+    ...overrides,
   };
 
   const service = new WompiProviderService(container, options);
@@ -163,6 +164,58 @@ describe("WompiProviderService", () => {
 
       expect(result.status).toBe("pending");
       expect(client.getPaymentLink).not.toHaveBeenCalled();
+    });
+
+    it("returns ERROR when the paid amount is lower than the session amount", async () => {
+      const { service, client, logger } = buildService();
+
+      client.getPaymentLink.mockResolvedValueOnce({
+        idEnlace: 104,
+        transaccionCompra: { esAprobada: true, idTransaccion: "tx_low", monto: 10 },
+      });
+
+      const result = await service.authorizePayment({ data: { idEnlace: 104, monto: 25.5 } } as any);
+
+      expect(result.status).toBe("error");
+      expect(result.data?.idTransaccion).toBe("tx_low");
+      expect(logger.error).toHaveBeenCalled();
+    });
+
+    it("returns CAPTURED when the paid amount covers the session amount", async () => {
+      const { service, client } = buildService();
+
+      client.getPaymentLink.mockResolvedValueOnce({
+        idEnlace: 105,
+        transaccionCompra: { esAprobada: true, idTransaccion: "tx_ok", monto: 25.5 },
+      });
+
+      const result = await service.authorizePayment({ data: { idEnlace: 105, monto: 25.5 } } as any);
+      expect(result.status).toBe("captured");
+    });
+
+    it("rejects test transactions when sandbox is disabled", async () => {
+      const { service, client } = buildService({ sandbox: false });
+
+      client.getPaymentLink.mockResolvedValue({
+        idEnlace: 106,
+        transaccionCompra: { esAprobada: true, esReal: false, idTransaccion: "tx_test", monto: 10 },
+        transacciones: [{ esAprobada: true, esReal: false, idTransaccion: "tx_test", monto: 10 }],
+      });
+
+      const result = await service.authorizePayment({ data: { idEnlace: 106 } } as any);
+      expect(result.status).toBe("pending");
+    });
+
+    it("accepts real transactions when sandbox is disabled", async () => {
+      const { service, client } = buildService({ sandbox: false });
+
+      client.getPaymentLink.mockResolvedValueOnce({
+        idEnlace: 107,
+        transaccionCompra: { esAprobada: true, esReal: true, idTransaccion: "tx_real", monto: 10 },
+      });
+
+      const result = await service.authorizePayment({ data: { idEnlace: 107 } } as any);
+      expect(result.status).toBe("captured");
     });
 
     it("throws when the enlace cannot be verified with Wompi", async () => {
@@ -383,6 +436,33 @@ describe("WompiProviderService", () => {
         expect(result.action).toBe("captured");
         expect((result as any).data.session_id).toBe("ps_raw");
       }
+    });
+
+    it("ignores test transactions when sandbox is disabled", async () => {
+      const body = {
+        ResultadoTransaccion: "ExitosaAprobada",
+        Monto: 5,
+        IdTransaccion: "tx_test",
+        EsProductiva: false,
+        EnlacePago: { Id: 505, IdentificadorEnlaceComercio: "ps_test" },
+      };
+
+      const production = buildService({ sandbox: false });
+      const ignored = await production.service.getWebhookActionAndData(
+        makePayload(body, production.options.apiSecret) as any
+      );
+      expect(ignored.action).toBe("not_supported");
+
+      const real = await production.service.getWebhookActionAndData(
+        makePayload({ ...body, EsProductiva: true }, production.options.apiSecret) as any
+      );
+      expect(real.action).toBe("captured");
+
+      const sandbox = buildService();
+      const accepted = await sandbox.service.getWebhookActionAndData(
+        makePayload(body, sandbox.options.apiSecret) as any
+      );
+      expect(accepted.action).toBe("captured");
     });
 
     it("accepts an upper-case wompi_hash", async () => {

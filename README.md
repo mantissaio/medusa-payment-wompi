@@ -96,9 +96,9 @@ module.exports = defineConfig({
 | `clientId` | Yes | App ID from Wompi panel |
 | `clientSecret` | Yes | API Secret for OAuth authentication |
 | `apiSecret` | Yes | API Secret for webhook HMAC validation |
-| `sandbox` | No | `true` for development mode (default: `true`) |
+| `sandbox` | No | Set to `false` in production so test transactions (Wompi business in development mode) are rejected. Default: `true` |
 | `defaultRedirectUrl` | No | URL where the customer is redirected after payment |
-| `defaultWebhookUrl` | No | Webhook URL for payment notifications |
+| `defaultWebhookUrl` | Recommended | Webhook URL for payment notifications. Wompi requires each link to have a webhook URL or notification emails |
 | `defaultFormaPago` | No | Override which payment methods are enabled on the payment page |
 
 By default, card, Puntos Agricola, cuotas, Bitcoin and QuickPay are enabled. Nequi is opt-in:
@@ -149,6 +149,8 @@ A payment session is only authorized after the plugin queries the Enlace de Pago
 - If the customer has not paid yet, the session stays `pending` and cart completion fails. Retry it once the payment is done.
 - If Wompi cannot be reached, authorization throws instead of assuming success.
 - Wompi charges at payment time, so an approved transaction is recorded in Medusa as captured.
+- If the approved amount is lower than the session amount, the session is set to `error` and logged for manual review.
+- With `sandbox: false`, a transaction must also be real (`esReal`, and `EsProductiva` on webhooks). Use it in production so a business left in development mode cannot produce paid orders with test cards.
 
 ### Store API
 

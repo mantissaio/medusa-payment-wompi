@@ -46,6 +46,8 @@ type InjectedDependencies = {
   logger: Logger;
 };
 
+const toCents = (amount: number): number => Math.round(amount * 100);
+
 class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
   static identifier = "wompi";
 
@@ -116,6 +118,7 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
           urlQrCodeEnlace: response.urlQrCodeEnlace,
           estaProductivo: response.estaProductivo,
           session_id: sessionId,
+          monto: enlaceData.monto,
         },
       };
     } catch (error) {
@@ -162,6 +165,27 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
       return { status: PaymentSessionStatus.PENDING, data: input.data ?? {} };
     }
 
+    // Wompi's docs recommend checking that the paid amount matches what was
+    // meant to be charged. `monto` is stored on the session when the link is
+    // created or updated; sessions created before that have nothing to compare.
+    const expected = Number(input.data?.monto);
+    const paid = Math.max(Number(approvedTx.monto) || 0, Number(approvedTx.montoOriginal) || 0);
+
+    if (Number.isFinite(expected) && expected > 0 && toCents(paid) < toCents(expected)) {
+      this.logger_.error(
+        `Wompi: enlace ${idEnlace} was paid ${paid} but the payment session expects ${expected} ` +
+          `(transaction ${approvedTx.idTransaccion}). Not authorizing; review it in the Wompi panel.`
+      );
+      return {
+        status: PaymentSessionStatus.ERROR,
+        data: {
+          ...(input.data ?? {}),
+          idTransaccion: approvedTx.idTransaccion,
+          error_message: `Paid amount ${paid} is lower than the expected ${expected}`,
+        },
+      };
+    }
+
     return {
       status: PaymentSessionStatus.CAPTURED,
       data: {
@@ -173,11 +197,24 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
   }
 
   private findApprovedTransaction(enlace: EnlacePagoOutput): TransaccionCompraOutput | undefined {
-    if (enlace.transaccionCompra?.esAprobada) {
+    if (enlace.transaccionCompra && this.isSuccessful(enlace.transaccionCompra)) {
       return enlace.transaccionCompra;
     }
 
-    return enlace.transacciones?.find((tx) => tx.esAprobada);
+    return enlace.transacciones?.find((tx) => this.isSuccessful(tx));
+  }
+
+  /**
+   * Wompi's rule for a successful charge is `esAprobada` and `esReal`. `esReal`
+   * is false for every transaction of a business in development mode, where
+   * Wompi approves any card, so it is only enforced when `sandbox` is `false`.
+   */
+  private isSuccessful(tx: TransaccionCompraOutput): boolean {
+    if (!tx.esAprobada) {
+      return false;
+    }
+
+    return this.options_.sandbox === false ? tx.esReal === true : true;
   }
 
   // No-op: Wompi auto-captures
@@ -228,14 +265,16 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
     if (idTransaccion) {
       try {
         const tx = await this.client_.getTransaction(idTransaccion);
-        if (tx.esAprobada) {
+        if (this.isSuccessful(tx)) {
           return { status: "captured", data: tx as unknown as Record<string, unknown> };
         }
         return {
           status: "error",
           data: {
             ...(tx as unknown as Record<string, unknown>),
-            error_message: tx.mensaje ?? "Transaction was not approved",
+            error_message: tx.esAprobada
+              ? "Test transaction received while sandbox is disabled"
+              : (tx.mensaje ?? "Transaction was not approved"),
           },
         };
       } catch (error) {
@@ -305,6 +344,7 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
         data: {
           ...(updatedEnlace as unknown as Record<string, unknown>),
           session_id: sessionId,
+          monto: Number(input.amount),
         },
       };
     } catch (error) {
@@ -346,6 +386,13 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
 
     try {
       if (webhookData.ResultadoTransaccion === "ExitosaAprobada") {
+        if (this.options_.sandbox === false && webhookData.EsProductiva !== true) {
+          this.logger_.warn(
+            `Wompi webhook: ignoring test transaction ${webhookData.IdTransaccion} because sandbox is disabled`
+          );
+          return { action: PaymentActions.NOT_SUPPORTED };
+        }
+
         const sessionId = webhookData.EnlacePago?.IdentificadorEnlaceComercio ?? "";
 
         if (!sessionId) {
