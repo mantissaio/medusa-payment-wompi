@@ -148,6 +148,25 @@ export interface TransaccionCompraOutput {
   fechaTransaccion?: string;
   montoOriginal?: number;
   datosAdicionales?: Record<string, string>;
+  nombreCliente?: string;
+  apellidoCliente?: string;
+  paisCliente?: string;
+  regionCliente?: string;
+  tipoTransaccion?: string;
+  cuentaBancaria?: string;
+  ventaNeta?: number;
+  nombreAplicativo?: string;
+  moduloUtilizado?: string;
+  cantidad?: number;
+  /** "Nacional" or "Internacional" */
+  tipoPago?: string;
+  datosVisaDirect?: DatosVisaDirectOutput;
+}
+
+export interface DatosVisaDirectOutput {
+  formaPagoVisa?: string;
+  dni?: string;
+  idTransaccionVisa?: string;
 }
 
 /** GET /TransaccionCompra/{id} */
