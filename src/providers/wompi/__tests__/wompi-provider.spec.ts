@@ -417,7 +417,6 @@ describe("WompiProviderService", () => {
     it("validates the HMAC against the raw body bytes, not the parsed payload", async () => {
       const { service, options } = buildService();
 
-      // Valid JSON that does not survive a JSON.parse/JSON.stringify round trip
       const raw =
         '{"ResultadoTransaccion":"ExitosaAprobada","Monto":25.0,"IdTransaccion":"tx_raw",' +
         '"EnlacePago":{"Id":502,"IdentificadorEnlaceComercio":"ps_raw","NombreProducto":"Camisa Az\\u00FAl"}}';

@@ -2,10 +2,6 @@ import { describe, expect, it } from "@jest/globals";
 import { getLinkCreationError } from "../payment-session-guard";
 import { isEnlaceId, isPathSafeId, parseAmount } from "../validation";
 
-/**
- * POST /store/wompi/payment-link takes any payment session id from the caller.
- * These cases are sessions it must refuse to attach a Wompi link to.
- */
 describe("adversarial: payment-link route session guard", () => {
   const ok = { provider_id: "pp_wompi_wompi", status: "pending", amount: 25 };
 

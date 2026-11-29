@@ -1,11 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { WompiClient, WompiClientError } from "../wompi-client";
 
-/**
- * Adversarial tests for the HTTP client: hostile identifiers, hostile or broken
- * responses from the network, and secrets leaking through errors.
- */
-
 const mockFetch = jest.fn() as jest.MockedFunction<typeof fetch>;
 
 beforeEach(() => {
@@ -28,7 +23,6 @@ const authResponse = (body: unknown = { access_token: TOKEN, expires_in: 3600, t
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
-/** URL of the n-th fetch call (0 is the token request). */
 const urlOf = (n: number) => String(mockFetch.mock.calls[n][0]);
 
 describe("adversarial: path injection through identifiers", () => {
@@ -54,7 +48,6 @@ describe("adversarial: path injection through identifiers", () => {
 
       await call(buildClient(), id).catch(() => undefined);
 
-      // Either the call was refused before reaching the network, or the id was encoded as one path segment.
       if (mockFetch.mock.calls.length > 1) {
         const url = new URL(urlOf(1));
         expect(url.origin).toBe("https://api.wompi.sv");
@@ -169,7 +162,6 @@ describe("adversarial: hostile or broken responses", () => {
 
 describe("adversarial: secrets in errors", () => {
   it("does not leak the client secret or the bearer token through error messages", async () => {
-    // Token endpoint echoes the request back, as some gateways do.
     mockFetch.mockResolvedValueOnce(
       new Response(`invalid_client: client_secret=${CLIENT_SECRET}`, { status: 401 })
     );

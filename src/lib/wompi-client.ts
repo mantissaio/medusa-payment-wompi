@@ -54,7 +54,6 @@ export class WompiClient {
     this.clientSecret = options.clientSecret;
   }
 
-  /** Removes credentials from text that ends up in error messages and logs. */
   private redact(text: string): string {
     let redacted = text;
     for (const secret of [this.clientSecret, this.accessToken]) {
@@ -65,7 +64,6 @@ export class WompiClient {
     return redacted;
   }
 
-  /** Enlace ids are integers; refusing anything else keeps them out of the URL path. */
   private enlacePath(id: number, suffix = ""): string {
     if (!isEnlaceId(id)) {
       throw new WompiClientError("Invalid Wompi enlace id", 0);
@@ -73,12 +71,20 @@ export class WompiClient {
     return `/EnlacePago/${id}${suffix}`;
   }
 
-  /** String ids must be a single, safe path segment. */
   private segment(id: string): string {
     if (!isPathSafeId(id)) {
       throw new WompiClientError("Invalid Wompi identifier", 0);
     }
     return encodeURIComponent(id);
+  }
+
+  private parseApiError(text: string): WompiApiError | undefined {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      return isPlainObject(parsed) ? (parsed as WompiApiError) : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private parseJson(text: string, context: string, status: number): unknown {
@@ -132,7 +138,6 @@ export class WompiClient {
     const auth = await this.authenticate();
     this.accessToken = auth.access_token;
 
-    // A missing, non-numeric or absurd expires_in must not cache the token forever.
     const expiresIn =
       typeof auth.expires_in === "number" && Number.isFinite(auth.expires_in) && auth.expires_in > 0
         ? Math.min(auth.expires_in, MAX_TOKEN_LIFETIME_S)
@@ -166,15 +171,7 @@ export class WompiClient {
     const responseText = await response.text();
 
     if (!response.ok) {
-      let apiError: WompiApiError | undefined;
-      try {
-        const parsed: unknown = JSON.parse(responseText);
-        if (isPlainObject(parsed)) {
-          apiError = parsed as WompiApiError;
-        }
-      } catch {
-        // not JSON
-      }
+      const apiError = this.parseApiError(responseText);
 
       const mensajes: unknown = apiError?.mensajes;
       const errorMessage = Array.isArray(mensajes) ? mensajes.map(String).join(", ") : responseText;
@@ -213,8 +210,6 @@ export class WompiClient {
     return query ? `?${query}` : "";
   }
 
-  // EnlacePago
-
   async listPaymentLinks(params?: ListarEnlacesPagoParams): Promise<WompiPagedList<EnlacePagoOutput>> {
     return this.request<WompiPagedList<EnlacePagoOutput>>("GET", `/EnlacePago${this.buildQuery(params)}`);
   }
@@ -239,8 +234,6 @@ export class WompiClient {
     return this.request<EnlacePagoOutput>("PUT", this.enlacePath(id, "/activar"));
   }
 
-  // TransaccionCompra
-
   async listTransactions(
     params?: ListarTransaccionesParams
   ): Promise<WompiPagedList<TransaccionCompraOutput>> {
@@ -253,8 +246,6 @@ export class WompiClient {
   async getTransaction(id: string): Promise<DetalleTransaccionCompraOutput> {
     return this.request<DetalleTransaccionCompraOutput>("GET", `/TransaccionCompra/${this.segment(id)}`);
   }
-
-  // Tokenizacion
 
   async tokenizeCard(data: TokenizarTarjetaDto): Promise<TokenizarTarjetaOutput> {
     return this.request<TokenizarTarjetaOutput>("POST", "/Tokenizacion", data);
@@ -270,8 +261,6 @@ export class WompiClient {
   async deleteTokenizedCard(tokenId: string): Promise<void> {
     await this.request<void>("DELETE", `/Tokenizacion/${this.segment(tokenId)}`);
   }
-
-  // EnlacePagoRecurrente
 
   async listRecurringLinks(
     params?: ListarEnlacesPagoRecurrenteParams
@@ -307,8 +296,6 @@ export class WompiClient {
   async deactivateRecurringLink(id: string): Promise<EnlacesPagoRecurrenteOutput> {
     return this.request<EnlacesPagoRecurrenteOutput>("POST", `/EnlacePagoRecurrente/${this.segment(id)}`);
   }
-
-  // Aplicativo
 
   async getBusinessInfo(): Promise<AplicativoOutput> {
     return this.request<AplicativoOutput>("GET", "/Aplicativo");

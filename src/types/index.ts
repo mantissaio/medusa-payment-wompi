@@ -5,11 +5,7 @@ export interface WompiOptions {
   clientSecret: string;
   /** API Secret for HMAC-SHA256 webhook validation */
   apiSecret: string;
-  /**
-   * Set to `false` in production. Test transactions (Wompi business in
-   * development mode, `esReal: false`) are then rejected instead of being
-   * treated as real payments. Defaults to accepting them.
-   */
+  /** Set to `false` in production to reject test transactions (`esReal: false`). Must be a boolean. */
   sandbox?: boolean;
   defaultRedirectUrl?: string;
   /** Typically: https://your-domain.com/hooks/payment/wompi_wompi */
@@ -17,9 +13,6 @@ export interface WompiOptions {
   defaultFormaPago?: EnlaceFormaPago;
 }
 
-// Enums (integer-based, matching Wompi swagger)
-
-/** Names as documented by Wompi (docs.wompi.sv, "Obtener Enlace de Pago por Id") */
 export enum ResultadoTransaccion {
   ExitosaAprobada = 0,
   ExitosaDeclinada = 1,
@@ -60,8 +53,6 @@ export enum EstadoSuscripcion {
   Suspendida = 3,
   Vencida = 4,
 }
-
-// EnlacePago DTOs
 
 export interface EnlaceFormaPago {
   permitirTarjetaCreditoDebido: boolean;
@@ -139,8 +130,6 @@ export interface EditarEnlaceDto {
   idGrupoTarjetas?: string;
 }
 
-// TransaccionCompra DTOs
-
 export interface TransaccionCompraOutput {
   idTransaccion?: string;
   esReal: boolean;
@@ -186,8 +175,6 @@ export interface DetalleTransaccionCompraOutput extends TransaccionCompraOutput 
   };
 }
 
-// EnlacePago full output
-
 export interface ImagenEnlacePagoOutput {
   url?: string;
   esPrincipal: boolean;
@@ -221,8 +208,6 @@ export interface EnlacePagoOutput {
   urlEnlaceLargo?: string;
 }
 
-// Tokenizacion DTOs
-
 export interface TokenizarTarjetaDto {
   numeroTarjeta: string;
   cvv: string;
@@ -246,8 +231,6 @@ export interface CreditCardTokenOutput {
   creationDate: string;
   dynamicFields?: { fieldName?: string; fieldValue?: string }[];
 }
-
-// EnlacePagoRecurrente DTOs
 
 export interface CrearEnlacePagoRecurrenteDto {
   diaDePago: number;
@@ -302,8 +285,6 @@ export interface SuscripcionEnlacePagoRecurrenteOutput {
   diaPago: number;
 }
 
-// List query params (GET endpoints)
-
 export interface ListarEnlacesPagoParams {
   FechaInicioVigencia?: string;
   FechaFinVigencia?: string;
@@ -352,8 +333,6 @@ export interface ListarSuscripcionesParams {
   Estado?: EstadoSuscripcion;
 }
 
-// Aplicativo DTOs
-
 export interface CuotasOutput {
   cantidadCuotas: CantidadCuotas;
   tasa: number;
@@ -383,16 +362,12 @@ export interface TapOnPhone {
   terminalId?: string;
 }
 
-// OAuth
-
 export interface WompiAuthResponse {
   access_token: string;
   expires_in: number;
   token_type: string;
   scope: string;
 }
-
-// Webhook payload (HTTP POST from Wompi)
 
 export interface WompiWebhookPayload {
   IdCuenta: string;
@@ -419,8 +394,6 @@ export interface WompiWebhookPayload {
   cliente?: Record<string, string>;
 }
 
-// Generic paged list wrapper
-
 export interface WompiPagedList<T> {
   paginaActual: number;
   cantidadPorPagina: number;
@@ -428,8 +401,6 @@ export interface WompiPagedList<T> {
   resultado?: T[];
   totalPaginas: number;
 }
-
-// API Error
 
 export interface WompiApiError {
   servicioError?: string;

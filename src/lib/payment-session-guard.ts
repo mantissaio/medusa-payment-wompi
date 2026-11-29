@@ -2,7 +2,6 @@ import { parseAmount } from "./validation";
 
 export const WOMPI_PROVIDER_ID = "pp_wompi_wompi";
 
-/** Statuses in which a session may still receive a (new) payment link. */
 const LINKABLE_STATUSES = ["pending", "requires_more"];
 
 export type LinkableSession = {
@@ -11,14 +10,6 @@ export type LinkableSession = {
   amount?: unknown;
 };
 
-/**
- * The store route accepts any payment session id, so before a Wompi link is
- * created and written onto the session it must be a Wompi session that has not
- * been paid. Otherwise the route could overwrite another provider's session
- * data or replace the link of a session that is already authorized.
- *
- * Returns the reason the link must not be created, or undefined when it may.
- */
 export const getLinkCreationError = (session: LinkableSession | null | undefined): string | undefined => {
   if (!session || typeof session !== "object") {
     return "Payment session not found";
