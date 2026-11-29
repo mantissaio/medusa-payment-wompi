@@ -5,6 +5,11 @@ export interface WompiOptions {
   clientSecret: string;
   /** API Secret for HMAC-SHA256 webhook validation */
   apiSecret: string;
+  /**
+   * Set to `false` in production. Test transactions (Wompi business in
+   * development mode, `esReal: false`) are then rejected instead of being
+   * treated as real payments. Defaults to accepting them.
+   */
   sandbox?: boolean;
   defaultRedirectUrl?: string;
   /** Typically: https://your-domain.com/hooks/payment/wompi_wompi */
@@ -14,10 +19,11 @@ export interface WompiOptions {
 
 // Enums (integer-based, matching Wompi swagger)
 
+/** Names as documented by Wompi (docs.wompi.sv, "Obtener Enlace de Pago por Id") */
 export enum ResultadoTransaccion {
   ExitosaAprobada = 0,
-  Fallida = 1,
-  FalloComunicacion = 2,
+  ExitosaDeclinada = 1,
+  Fallida = 2,
 }
 
 export enum FormaPago {
