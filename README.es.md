@@ -21,7 +21,7 @@ Recibe pagos en tu aplicacion de comercio digital con Medusa usando [Wompi El Sa
 
 ## Requisitos previos
 
-- [Node.js v20+](https://nodejs.org/en)
+- [Node.js v20+](https://nodejs.org/en) (Medusa v2.22.0 y posteriores requieren Node.js v22.22.0+)
 - [Un backend Medusa v2](https://docs.medusajs.com/learn/installation) (v2.13.0 o superior)
 - Una [cuenta Wompi](https://wompi.sv) con al menos un negocio configurado
 - Para pruebas locales, exponer localhost via [ngrok](https://ngrok.com/) o similar
@@ -96,9 +96,9 @@ module.exports = defineConfig({
 | `clientId` | Si | App ID del panel de Wompi |
 | `clientSecret` | Si | API Secret para autenticacion OAuth |
 | `apiSecret` | Si | API Secret para validacion HMAC de webhooks |
-| `sandbox` | No | `true` para modo desarrollo (default: `true`) |
+| `sandbox` | No | Usa `false` en produccion para rechazar transacciones de prueba (negocio de Wompi en modo desarrollo). Default: `true`. Debe ser booleano: con variable de entorno usa `process.env.WOMPI_SANDBOX !== "false"` |
 | `defaultRedirectUrl` | No | URL a donde se redirige al cliente despues del pago |
-| `defaultWebhookUrl` | No | URL del webhook para notificaciones de pago |
+| `defaultWebhookUrl` | Recomendado | URL del webhook para notificaciones de pago. Wompi exige que cada enlace tenga URL de webhook o correos de notificacion |
 | `defaultFormaPago` | No | Sobreescribe cuales metodos de pago estan habilitados en la pagina de pago |
 
 Por defecto se habilitan tarjeta, Puntos Agricola, cuotas, Bitcoin y QuickPay. Nequi se activa de forma explicita:
@@ -142,7 +142,19 @@ Wompi envia un header `wompi_hash` (HMAC-SHA256 del body usando tu API Secret) q
 4. Wompi envia webhook a `/hooks/payment/wompi_wompi` → el plugin valida HMAC y confirma el pago
 5. Wompi redirige al cliente a `defaultRedirectUrl` → el storefront muestra la confirmacion del pedido
 
+### Verificacion del pago
+
+Una sesion de pago solo se autoriza despues de que el plugin consulta el Enlace de Pago en Wompi y encuentra una transaccion aprobada. Esto aplica a los dos caminos que completan un carrito: el storefront completando el carrito despues del redirect, y Medusa procesando el webhook.
+
+- Si el cliente aun no ha pagado, la sesion queda en `pending` y completar el carrito falla. Reintenta cuando el pago este hecho.
+- Si no se puede consultar a Wompi, la autorizacion lanza un error en lugar de asumir exito.
+- Wompi cobra al momento del pago, por lo que una transaccion aprobada se registra en Medusa como capturada.
+- Si el monto aprobado es menor al monto de la sesion, la sesion queda en `error` y se registra en el log para revision manual.
+- Con `sandbox: false`, la transaccion ademas debe ser real (`esReal`, y `EsProductiva` en webhooks). Usalo en produccion para que un negocio que quedo en modo desarrollo no genere pedidos pagados con tarjetas de prueba.
+
 ### API del Store
+
+La ruta es idempotente: devuelve el enlace actual de la sesion mientras Wompi lo reporte como pagable, y solo crea uno nuevo cuando no existe o el anterior ya no se puede pagar. Rechaza sesiones que no son sesiones pendientes de Wompi, y sesiones cuyo enlace ya fue pagado.
 
 **POST** `/store/wompi/payment-link`
 

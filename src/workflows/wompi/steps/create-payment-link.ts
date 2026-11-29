@@ -2,6 +2,7 @@ import { createStep, StepResponse } from "@medusajs/framework/workflows-sdk";
 import { MedusaError, MedusaErrorTypes, Modules } from "@medusajs/framework/utils";
 import { PaymentSessionDTO } from "@medusajs/framework/types";
 import WompiProviderService from "../../../providers/wompi/service";
+import { WOMPI_PROVIDER_ID } from "../../../lib/payment-session-guard";
 
 type CreatePaymentLinkStepInput = {
   paymentSessionId: string;
@@ -13,35 +14,33 @@ export const createPaymentLinkStep = createStep<CreatePaymentLinkStepInput, Paym
     const wompiProvider = container
       .resolve("payment")
       //@ts-ignore
-      .paymentProviderService_.retrieveProvider("pp_wompi_wompi") as WompiProviderService;
+      .paymentProviderService_.retrieveProvider(WOMPI_PROVIDER_ID) as WompiProviderService;
 
     const paymentModuleService = container.resolve(Modules.PAYMENT);
 
     const paymentSession = await paymentModuleService.retrievePaymentSession(paymentSessionId, {
-      select: ["amount", "currency_code"],
+      select: ["id", "amount", "currency_code", "data", "status", "provider_id"],
     });
 
     if (!paymentSession) {
       throw new MedusaError(MedusaErrorTypes.NOT_FOUND, `Payment session ${paymentSessionId} not found`);
     }
 
-    const linkResponse = await wompiProvider.createPaymentLink({
+    const link = await wompiProvider.resolvePaymentLink({
       paymentSessionId,
-      amount: Number(paymentSession.amount),
+      amount: paymentSession.amount,
+      data: paymentSession.data,
     });
+
+    if (link.inSync) {
+      return new StepResponse({ ...paymentSession, data: link.data } as PaymentSessionDTO);
+    }
 
     const updatedSession = await paymentModuleService.updatePaymentSession({
       id: paymentSessionId,
       amount: paymentSession.amount,
       currency_code: paymentSession.currency_code,
-      data: {
-        idEnlace: linkResponse.idEnlace,
-        urlEnlace: linkResponse.urlEnlace,
-        urlEnlaceLargo: linkResponse.urlEnlaceLargo,
-        urlQrCodeEnlace: linkResponse.urlQrCodeEnlace,
-        estaProductivo: linkResponse.estaProductivo,
-        session_id: paymentSessionId,
-      },
+      data: link.data,
     });
 
     return new StepResponse(updatedSession);

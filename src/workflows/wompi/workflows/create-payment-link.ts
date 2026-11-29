@@ -13,14 +13,18 @@ export const createWompiPaymentLinkWorkflow = createWorkflow(
     //@ts-ignore
     const { data: paymentSession } = useQueryGraphStep({
       entity: "payment_session",
-      fields: ["amount", "provider_id"],
+      fields: ["amount", "provider_id", "status"],
       filters: { id: paymentSessionId },
       options: { throwIfKeyNotFound: true, isList: false },
     }).config({ name: "get-payment-session" });
 
     const validateInput: ValidateAmountStepInput = transform(
       { paymentSession },
-      ({ paymentSession }) => ({ medusaAmount: Number(paymentSession.amount) })
+      ({ paymentSession }) => ({
+        medusaAmount: Number(paymentSession.amount),
+        providerId: paymentSession.provider_id,
+        status: paymentSession.status,
+      })
     );
 
     validateAmountStep(validateInput);

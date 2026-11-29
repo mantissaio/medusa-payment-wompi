@@ -38,7 +38,6 @@ describe("WompiClient", () => {
       await client.getBusinessInfo();
       await client.getBusinessInfo();
 
-      // auth called once, API called twice
       expect(mockFetch).toHaveBeenCalledTimes(3);
       const authCall = mockFetch.mock.calls[0];
       expect(authCall[0]).toBe("https://id.wompi.sv/connect/token");

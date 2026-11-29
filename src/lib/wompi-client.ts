@@ -23,10 +23,13 @@ import {
   ListarEnlacesPagoRecurrenteParams,
   ListarSuscripcionesParams,
 } from "../types";
+import { isEnlaceId, isPathSafeId, isPlainObject } from "./validation";
 
 const API_BASE_URL = "https://api.wompi.sv";
 const AUTH_URL = "https://id.wompi.sv/connect/token";
 const TOKEN_REFRESH_BUFFER_MS = 60_000;
+const MAX_TOKEN_LIFETIME_S = 24 * 60 * 60;
+const REQUEST_TIMEOUT_MS = 30_000;
 
 export class WompiClientError extends Error {
   public status: number;
@@ -51,6 +54,47 @@ export class WompiClient {
     this.clientSecret = options.clientSecret;
   }
 
+  private redact(text: string): string {
+    let redacted = text;
+    for (const secret of [this.clientSecret, this.accessToken]) {
+      if (secret) {
+        redacted = redacted.split(secret).join("[REDACTED]");
+      }
+    }
+    return redacted;
+  }
+
+  private enlacePath(id: number, suffix = ""): string {
+    if (!isEnlaceId(id)) {
+      throw new WompiClientError("Invalid Wompi enlace id", 0);
+    }
+    return `/EnlacePago/${id}${suffix}`;
+  }
+
+  private segment(id: string): string {
+    if (!isPathSafeId(id)) {
+      throw new WompiClientError("Invalid Wompi identifier", 0);
+    }
+    return encodeURIComponent(id);
+  }
+
+  private parseApiError(text: string): WompiApiError | undefined {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      return isPlainObject(parsed) ? (parsed as WompiApiError) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private parseJson(text: string, context: string, status: number): unknown {
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new WompiClientError(`Wompi returned a non-JSON response [${context}]`, status);
+    }
+  }
+
   private async authenticate(): Promise<WompiAuthResponse> {
     const body = new URLSearchParams({
       grant_type: "client_credentials",
@@ -63,17 +107,25 @@ export class WompiClient {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: body.toString(),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
 
+    const text = await response.text();
+
     if (!response.ok) {
-      const text = await response.text();
       throw new WompiClientError(
-        `Wompi authentication failed: ${text}`,
+        `Wompi authentication failed: ${this.redact(text).slice(0, 500)}`,
         response.status
       );
     }
 
-    return (await response.json()) as WompiAuthResponse;
+    const auth = this.parseJson(text, "authentication", response.status);
+
+    if (!isPlainObject(auth) || typeof auth.access_token !== "string" || auth.access_token.length === 0) {
+      throw new WompiClientError("Wompi authentication failed: no access token in response", response.status);
+    }
+
+    return auth as unknown as WompiAuthResponse;
   }
 
   private async ensureAuthenticated(): Promise<string> {
@@ -85,7 +137,12 @@ export class WompiClient {
 
     const auth = await this.authenticate();
     this.accessToken = auth.access_token;
-    this.tokenExpiresAt = now + auth.expires_in * 1000 - TOKEN_REFRESH_BUFFER_MS;
+
+    const expiresIn =
+      typeof auth.expires_in === "number" && Number.isFinite(auth.expires_in) && auth.expires_in > 0
+        ? Math.min(auth.expires_in, MAX_TOKEN_LIFETIME_S)
+        : 0;
+    this.tokenExpiresAt = now + expiresIn * 1000 - TOKEN_REFRESH_BUFFER_MS;
 
     return this.accessToken;
   }
@@ -104,6 +161,7 @@ export class WompiClient {
         "content-type": "application/json",
       },
       body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
 
     if (response.status === 204) {
@@ -113,16 +171,12 @@ export class WompiClient {
     const responseText = await response.text();
 
     if (!response.ok) {
-      let apiError: WompiApiError | undefined;
-      try {
-        apiError = JSON.parse(responseText) as WompiApiError;
-      } catch {
-        // not JSON
-      }
+      const apiError = this.parseApiError(responseText);
 
-      const errorMessage = apiError?.mensajes?.join(", ") ?? responseText;
+      const mensajes: unknown = apiError?.mensajes;
+      const errorMessage = Array.isArray(mensajes) ? mensajes.map(String).join(", ") : responseText;
       throw new WompiClientError(
-        `Wompi API error [${method} ${path}]: ${errorMessage}`,
+        `Wompi API error [${method} ${path}]: ${this.redact(errorMessage).slice(0, 500)}`,
         response.status,
         apiError
       );
@@ -132,7 +186,7 @@ export class WompiClient {
       return undefined as T;
     }
 
-    return JSON.parse(responseText) as T;
+    return this.parseJson(responseText, `${method} ${path}`, response.status) as T;
   }
 
   private buildQuery(params?: object): string {
@@ -156,8 +210,6 @@ export class WompiClient {
     return query ? `?${query}` : "";
   }
 
-  // EnlacePago
-
   async listPaymentLinks(params?: ListarEnlacesPagoParams): Promise<WompiPagedList<EnlacePagoOutput>> {
     return this.request<WompiPagedList<EnlacePagoOutput>>("GET", `/EnlacePago${this.buildQuery(params)}`);
   }
@@ -167,22 +219,20 @@ export class WompiClient {
   }
 
   async getPaymentLink(id: number): Promise<EnlacePagoOutput> {
-    return this.request<EnlacePagoOutput>("GET", `/EnlacePago/${id}`);
+    return this.request<EnlacePagoOutput>("GET", this.enlacePath(id));
   }
 
   async updatePaymentLink(id: number, data: EditarEnlaceDto): Promise<EnlacePagoOutput> {
-    return this.request<EnlacePagoOutput>("PUT", `/EnlacePago/${id}`, data);
+    return this.request<EnlacePagoOutput>("PUT", this.enlacePath(id), data);
   }
 
   async deactivatePaymentLink(id: number): Promise<EnlacePagoOutput> {
-    return this.request<EnlacePagoOutput>("PUT", `/EnlacePago/${id}/desactivar`);
+    return this.request<EnlacePagoOutput>("PUT", this.enlacePath(id, "/desactivar"));
   }
 
   async activatePaymentLink(id: number): Promise<EnlacePagoOutput> {
-    return this.request<EnlacePagoOutput>("PUT", `/EnlacePago/${id}/activar`);
+    return this.request<EnlacePagoOutput>("PUT", this.enlacePath(id, "/activar"));
   }
-
-  // TransaccionCompra
 
   async listTransactions(
     params?: ListarTransaccionesParams
@@ -194,10 +244,8 @@ export class WompiClient {
   }
 
   async getTransaction(id: string): Promise<DetalleTransaccionCompraOutput> {
-    return this.request<DetalleTransaccionCompraOutput>("GET", `/TransaccionCompra/${id}`);
+    return this.request<DetalleTransaccionCompraOutput>("GET", `/TransaccionCompra/${this.segment(id)}`);
   }
-
-  // Tokenizacion
 
   async tokenizeCard(data: TokenizarTarjetaDto): Promise<TokenizarTarjetaOutput> {
     return this.request<TokenizarTarjetaOutput>("POST", "/Tokenizacion", data);
@@ -206,15 +254,13 @@ export class WompiClient {
   async getTokenizedCards(page = 1, pageSize = 10): Promise<WompiPagedList<CreditCardTokenOutput>> {
     return this.request<WompiPagedList<CreditCardTokenOutput>>(
       "GET",
-      `/Tokenizacion?Pagina=${page}&CantidadPagina=${pageSize}`
+      `/Tokenizacion${this.buildQuery({ Pagina: Number(page), CantidadPagina: Number(pageSize) })}`
     );
   }
 
   async deleteTokenizedCard(tokenId: string): Promise<void> {
-    await this.request<void>("DELETE", `/Tokenizacion/${tokenId}`);
+    await this.request<void>("DELETE", `/Tokenizacion/${this.segment(tokenId)}`);
   }
-
-  // EnlacePagoRecurrente
 
   async listRecurringLinks(
     params?: ListarEnlacesPagoRecurrenteParams
@@ -231,7 +277,7 @@ export class WompiClient {
   ): Promise<SuscripcionEnlacePagoRecurrenteOutput[]> {
     return this.request<SuscripcionEnlacePagoRecurrenteOutput[]>(
       "GET",
-      `/EnlacePagoRecurrente/${id}/suscripciones${this.buildQuery(params)}`
+      `/EnlacePagoRecurrente/${this.segment(id)}/suscripciones${this.buildQuery(params)}`
     );
   }
 
@@ -240,18 +286,16 @@ export class WompiClient {
   }
 
   async getRecurringLink(id: string): Promise<EnlacesPagoRecurrenteOutput> {
-    return this.request<EnlacesPagoRecurrenteOutput>("GET", `/EnlacePagoRecurrente/${id}`);
+    return this.request<EnlacesPagoRecurrenteOutput>("GET", `/EnlacePagoRecurrente/${this.segment(id)}`);
   }
 
   async updateRecurringLink(id: string, data: EditarEnlacePagoRecurrenteDto): Promise<EnlacesPagoRecurrenteOutput> {
-    return this.request<EnlacesPagoRecurrenteOutput>("PUT", `/EnlacePagoRecurrente/${id}`, data);
+    return this.request<EnlacesPagoRecurrenteOutput>("PUT", `/EnlacePagoRecurrente/${this.segment(id)}`, data);
   }
 
   async deactivateRecurringLink(id: string): Promise<EnlacesPagoRecurrenteOutput> {
-    return this.request<EnlacesPagoRecurrenteOutput>("POST", `/EnlacePagoRecurrente/${id}`);
+    return this.request<EnlacesPagoRecurrenteOutput>("POST", `/EnlacePagoRecurrente/${this.segment(id)}`);
   }
-
-  // Aplicativo
 
   async getBusinessInfo(): Promise<AplicativoOutput> {
     return this.request<AplicativoOutput>("GET", "/Aplicativo");
