@@ -29,15 +29,17 @@ import {
   UpdatePaymentOutput,
   WebhookActionResult,
 } from "@medusajs/framework/types";
-import { createHmac } from "crypto";
+import { createHmac, timingSafeEqual } from "crypto";
 
 import { WompiClient } from "../../lib/wompi-client";
 import {
   WompiOptions,
   WompiWebhookPayload,
   EnlaceFormaPago,
+  EnlacePagoOutput,
   CrearEnlaceDto,
   CantidadCuotas,
+  TransaccionCompraOutput,
 } from "../../types";
 
 type InjectedDependencies = {
@@ -126,56 +128,56 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
   }
 
   /**
-   * Wompi is auto-capture: payments are captured at the moment the customer
-   * completes payment on the hosted page. We return CAPTURED when an approved
-   * transaction exists on the enlace.
+   * Wompi is auto-capture: the charge happens when the customer completes the
+   * payment on the hosted page. Authorization therefore means "Wompi reports an
+   * approved transaction on this enlace", in which case we return CAPTURED.
    *
-   * When called after a webhook, Medusa passes the session data which already
-   * contains the enlace info. We query Wompi to confirm the transaction status.
-   * If the query fails or has no approved tx, we return AUTHORIZED to let
-   * Medusa proceed (the webhook already confirmed success).
+   * The enlace is always queried, including when Medusa calls this method while
+   * processing a webhook, so a session is never authorized on the caller's word
+   * alone. Without an approved transaction the session stays PENDING and Medusa
+   * refuses to complete the cart.
    */
   async authorizePayment(input: AuthorizePaymentInput): Promise<AuthorizePaymentOutput> {
     const idEnlace = input.data?.idEnlace as number | undefined;
 
     if (!idEnlace) {
-      // No enlace data - this can happen when called after a webhook.
-      // Return AUTHORIZED so Medusa can proceed with the capture flow.
-      return { status: PaymentSessionStatus.AUTHORIZED, data: input.data ?? {} };
+      this.logger_.warn("Wompi: cannot authorize a payment session without an idEnlace");
+      return { status: PaymentSessionStatus.PENDING, data: input.data ?? {} };
     }
 
+    let enlace: EnlacePagoOutput;
     try {
-      const enlace = await this.client_.getPaymentLink(idEnlace);
-
-      if (enlace.transaccionCompra?.esAprobada) {
-        return {
-          status: PaymentSessionStatus.AUTHORIZED,
-          data: {
-            ...(enlace.transaccionCompra as unknown as Record<string, unknown>),
-            idEnlace: enlace.idEnlace,
-          },
-        };
-      }
-
-      const approvedTx = enlace.transacciones?.find((tx) => tx.esAprobada);
-      if (approvedTx) {
-        return {
-          status: PaymentSessionStatus.AUTHORIZED,
-          data: {
-            ...(approvedTx as unknown as Record<string, unknown>),
-            idEnlace: enlace.idEnlace,
-          },
-        };
-      }
-
-      // No approved transaction yet, but still return AUTHORIZED
-      // since the webhook flow already confirmed success
-      return { status: PaymentSessionStatus.AUTHORIZED, data: input.data ?? {} };
+      enlace = await this.client_.getPaymentLink(idEnlace);
     } catch (error) {
-      this.logger_.warn(`Wompi: Failed to query enlace ${idEnlace}: ${(error as Error).message}`);
-      // Return AUTHORIZED anyway - the webhook is the source of truth
-      return { status: PaymentSessionStatus.AUTHORIZED, data: input.data ?? {} };
+      this.logger_.error(`Wompi: Failed to query enlace ${idEnlace}: ${(error as Error).message}`);
+      throw new MedusaError(
+        MedusaErrorTypes.UNEXPECTED_STATE,
+        `Failed to verify Wompi payment for enlace ${idEnlace}: ${(error as Error).message}`
+      );
     }
+
+    const approvedTx = this.findApprovedTransaction(enlace);
+
+    if (!approvedTx) {
+      return { status: PaymentSessionStatus.PENDING, data: input.data ?? {} };
+    }
+
+    return {
+      status: PaymentSessionStatus.CAPTURED,
+      data: {
+        ...(input.data ?? {}),
+        ...(approvedTx as unknown as Record<string, unknown>),
+        idEnlace,
+      },
+    };
+  }
+
+  private findApprovedTransaction(enlace: EnlacePagoOutput): TransaccionCompraOutput | undefined {
+    if (enlace.transaccionCompra?.esAprobada) {
+      return enlace.transaccionCompra;
+    }
+
+    return enlace.transacciones?.find((tx) => tx.esAprobada);
   }
 
   // No-op: Wompi auto-captures
@@ -245,8 +247,16 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
     if (idEnlace) {
       try {
         const enlace = await this.client_.getPaymentLink(idEnlace);
-        if (enlace.transaccionCompra?.esAprobada) {
-          return { status: "captured", data: enlace.transaccionCompra as unknown as Record<string, unknown> };
+        const approvedTx = this.findApprovedTransaction(enlace);
+        if (approvedTx) {
+          return {
+            status: "captured",
+            data: {
+              ...(input.data ?? {}),
+              ...(approvedTx as unknown as Record<string, unknown>),
+              idEnlace,
+            },
+          };
         }
         if (!enlace.usable) {
           return { status: "canceled", data: input.data ?? {} };
@@ -298,8 +308,13 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
         },
       };
     } catch (error) {
-      this.logger_.warn(`Wompi: Failed to update link ${idEnlace}: ${(error as Error).message}`);
-      return { data: input.data ?? {} };
+      // Never swallow this: a link left at the previous amount would let the
+      // customer pay an amount that no longer matches the payment session.
+      this.logger_.error(`Wompi: Failed to update link ${idEnlace}: ${(error as Error).message}`);
+      throw new MedusaError(
+        MedusaErrorTypes.UNEXPECTED_STATE,
+        `Failed to update Wompi payment link ${idEnlace}: ${(error as Error).message}`
+      );
     }
   }
 
@@ -361,25 +376,48 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
       return;
     }
 
-    const headers = data.headers;
-    const receivedHash = (headers["wompi_hash"] ?? headers["Wompi_Hash"] ?? headers["WOMPI_HASH"]) as
-      | string
-      | undefined;
+    const headers = data.headers ?? {};
+    const headerValue = headers["wompi_hash"] ?? headers["Wompi_Hash"] ?? headers["WOMPI_HASH"];
+    const receivedHash = (Array.isArray(headerValue) ? headerValue[0] : headerValue) as string | undefined;
 
-    if (!receivedHash) {
+    if (!receivedHash || !isString(receivedHash)) {
       throw new MedusaError(MedusaErrorTypes.INVALID_DATA, "Missing wompi_hash header");
     }
 
-    const rawBody = typeof data.rawData === "string" ? data.rawData : JSON.stringify(data.data);
+    const computed = createHmac("sha256", secret).update(this.getWebhookRawBody(data)).digest();
+    const received = Buffer.from(receivedHash.trim(), "hex");
 
-    const hmac = createHmac("sha256", secret);
-    hmac.update(rawBody);
-    const computedHash = hmac.digest("hex");
-
-    if (computedHash !== receivedHash) {
-      this.logger_.warn(`Wompi webhook: HMAC mismatch (received: ${receivedHash}, computed: ${computedHash})`);
+    if (received.length !== computed.length || !timingSafeEqual(received, computed)) {
+      this.logger_.warn("Wompi webhook: wompi_hash does not match the HMAC of the request body");
       throw new MedusaError(MedusaErrorTypes.INVALID_DATA, "Invalid Wompi webhook signature");
     }
+  }
+
+  /**
+   * Wompi signs the exact bytes it sent, so the HMAC must be computed over the
+   * raw body. Medusa hands it over as a Buffer, which becomes
+   * `{ type: "Buffer", data: number[] }` once the event went through a
+   * serializing event bus (e.g. Redis). Re-serializing the parsed body is only
+   * a last resort: it is not guaranteed to be byte-identical.
+   */
+  private getWebhookRawBody(data: ProviderWebhookPayload["payload"]): string | Buffer {
+    const raw = data.rawData as unknown;
+
+    if (isString(raw) || Buffer.isBuffer(raw)) {
+      return raw;
+    }
+
+    if (raw instanceof Uint8Array) {
+      return Buffer.from(raw);
+    }
+
+    const serialized = raw as { type?: unknown; data?: unknown } | null | undefined;
+    if (serialized?.type === "Buffer" && Array.isArray(serialized.data)) {
+      return Buffer.from(serialized.data as number[]);
+    }
+
+    this.logger_.warn("Wompi webhook: raw body unavailable, validating against the re-serialized payload");
+    return JSON.stringify(data.data);
   }
 
   /** Used by the create-payment-link workflow step */

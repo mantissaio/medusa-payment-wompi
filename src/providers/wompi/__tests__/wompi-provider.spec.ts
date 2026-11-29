@@ -117,13 +117,17 @@ describe("WompiProviderService", () => {
         transacciones: [],
       });
 
-      const result = await service.authorizePayment({ data: { idEnlace: 100 } } as any);
+      const result = await service.authorizePayment({
+        data: { idEnlace: 100, session_id: "ps_100" },
+      } as any);
 
-      expect(result.status).toBe("authorized");
+      expect(result.status).toBe("captured");
       expect(result.data?.idEnlace).toBe(100);
+      expect(result.data?.idTransaccion).toBe("tx_1");
+      expect(result.data?.session_id).toBe("ps_100");
     });
 
-    it("returns AUTHORIZED from transacciones array fallback", async () => {
+    it("returns CAPTURED from transacciones array fallback", async () => {
       const { service, client } = buildService();
 
       client.getPaymentLink.mockResolvedValueOnce({
@@ -136,26 +140,66 @@ describe("WompiProviderService", () => {
       });
 
       const result = await service.authorizePayment({ data: { idEnlace: 101 } } as any);
-      expect(result.status).toBe("authorized");
+      expect(result.status).toBe("captured");
+      expect(result.data?.idTransaccion).toBe("tx_ok");
     });
 
-    it("returns AUTHORIZED when no approved transaction (webhook is source of truth)", async () => {
+    it("returns PENDING when the enlace has no approved transaction", async () => {
       const { service, client } = buildService();
 
       client.getPaymentLink.mockResolvedValueOnce({
         idEnlace: 102,
         transaccionCompra: null,
-        transacciones: [],
+        transacciones: [{ esAprobada: false, idTransaccion: "tx_fail" }],
       });
 
       const result = await service.authorizePayment({ data: { idEnlace: 102 } } as any);
-      expect(result.status).toBe("authorized");
+      expect(result.status).toBe("pending");
     });
 
-    it("returns AUTHORIZED when idEnlace is missing (webhook-initiated flow)", async () => {
-      const { service } = buildService();
+    it("returns PENDING when idEnlace is missing", async () => {
+      const { service, client } = buildService();
       const result = await service.authorizePayment({ data: {} } as any);
-      expect(result.status).toBe("authorized");
+
+      expect(result.status).toBe("pending");
+      expect(client.getPaymentLink).not.toHaveBeenCalled();
+    });
+
+    it("throws when the enlace cannot be verified with Wompi", async () => {
+      const { service, client } = buildService();
+      client.getPaymentLink.mockRejectedValueOnce(new Error("Wompi down"));
+
+      await expect(service.authorizePayment({ data: { idEnlace: 103 } } as any)).rejects.toThrow(
+        "Failed to verify Wompi payment"
+      );
+    });
+  });
+
+  describe("updatePayment", () => {
+    it("updates the payment link amount", async () => {
+      const { service, client } = buildService();
+      client.updatePaymentLink.mockResolvedValueOnce({ idEnlace: 150, monto: 30 });
+
+      const result = await service.updatePayment({
+        amount: 30,
+        currency_code: "USD",
+        data: { idEnlace: 150, session_id: "ps_150" },
+      } as any);
+
+      expect(client.updatePaymentLink).toHaveBeenCalledWith(
+        150,
+        expect.objectContaining({ monto: 30, identificadorEnlaceComercio: "ps_150" })
+      );
+      expect(result.data?.session_id).toBe("ps_150");
+    });
+
+    it("throws when the link cannot be updated", async () => {
+      const { service, client } = buildService();
+      client.updatePaymentLink.mockRejectedValueOnce(new Error("Enlace no editable"));
+
+      await expect(
+        service.updatePayment({ amount: 30, currency_code: "USD", data: { idEnlace: 151 } } as any)
+      ).rejects.toThrow("Failed to update Wompi payment link 151");
     });
   });
 
@@ -315,6 +359,79 @@ describe("WompiProviderService", () => {
       await expect(service.getWebhookActionAndData(payload as any)).rejects.toThrow(
         "Invalid Wompi webhook signature"
       );
+    });
+
+    it("validates the HMAC against the raw body bytes, not the parsed payload", async () => {
+      const { service, options } = buildService();
+
+      // Valid JSON that does not survive a JSON.parse/JSON.stringify round trip
+      const raw =
+        '{"ResultadoTransaccion":"ExitosaAprobada","Monto":25.0,"IdTransaccion":"tx_raw",' +
+        '"EnlacePago":{"Id":502,"IdentificadorEnlaceComercio":"ps_raw","NombreProducto":"Camisa Az\\u00FAl"}}';
+      const hash = createHmac("sha256", options.apiSecret).update(raw).digest("hex");
+      const rawBuffer = Buffer.from(raw, "utf8");
+
+      expect(JSON.stringify(JSON.parse(raw))).not.toBe(raw);
+
+      for (const rawData of [raw, rawBuffer, JSON.parse(JSON.stringify(rawBuffer))]) {
+        const result = await service.getWebhookActionAndData({
+          data: JSON.parse(raw),
+          rawData,
+          headers: { wompi_hash: hash },
+        } as any);
+
+        expect(result.action).toBe("captured");
+        expect((result as any).data.session_id).toBe("ps_raw");
+      }
+    });
+
+    it("accepts an upper-case wompi_hash", async () => {
+      const { service, options } = buildService();
+      const payload = makePayload(
+        {
+          ResultadoTransaccion: "ExitosaAprobada",
+          Monto: 5,
+          EnlacePago: { Id: 503, IdentificadorEnlaceComercio: "ps_upper" },
+        },
+        options.apiSecret
+      );
+      payload.headers.wompi_hash = payload.headers.wompi_hash.toUpperCase();
+
+      const result = await service.getWebhookActionAndData(payload as any);
+      expect(result.action).toBe("captured");
+    });
+
+    it("rejects a body that was tampered with after signing", async () => {
+      const { service, options } = buildService();
+      const payload = makePayload(
+        {
+          ResultadoTransaccion: "ExitosaAprobada",
+          Monto: 5,
+          EnlacePago: { Id: 504, IdentificadorEnlaceComercio: "ps_a" },
+        },
+        options.apiSecret
+      );
+      payload.rawData = payload.rawData.replace("ps_a", "ps_b");
+
+      await expect(service.getWebhookActionAndData(payload as any)).rejects.toThrow(
+        "Invalid Wompi webhook signature"
+      );
+    });
+
+    it("does not log the expected signature on mismatch", async () => {
+      const { service, logger, options } = buildService();
+      const raw = '{"ResultadoTransaccion":"ExitosaAprobada"}';
+      const expected = createHmac("sha256", options.apiSecret).update(raw).digest("hex");
+
+      await expect(
+        service.getWebhookActionAndData({
+          data: JSON.parse(raw),
+          rawData: raw,
+          headers: { wompi_hash: "00".repeat(32) },
+        } as any)
+      ).rejects.toThrow("Invalid Wompi webhook signature");
+
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(expected);
     });
 
     it("throws when wompi_hash header is missing", async () => {

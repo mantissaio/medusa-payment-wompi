@@ -21,7 +21,7 @@ Recibe pagos en tu aplicacion de comercio digital con Medusa usando [Wompi El Sa
 
 ## Requisitos previos
 
-- [Node.js v20+](https://nodejs.org/en)
+- [Node.js v20+](https://nodejs.org/en) (Medusa v2.22.0 y posteriores requieren Node.js v22.22.0+)
 - [Un backend Medusa v2](https://docs.medusajs.com/learn/installation) (v2.13.0 o superior)
 - Una [cuenta Wompi](https://wompi.sv) con al menos un negocio configurado
 - Para pruebas locales, exponer localhost via [ngrok](https://ngrok.com/) o similar
@@ -141,6 +141,14 @@ Wompi envia un header `wompi_hash` (HMAC-SHA256 del body usando tu API Secret) q
 3. El storefront redirige al cliente a `urlEnlace` → el cliente paga en la pagina hosted de Wompi
 4. Wompi envia webhook a `/hooks/payment/wompi_wompi` → el plugin valida HMAC y confirma el pago
 5. Wompi redirige al cliente a `defaultRedirectUrl` → el storefront muestra la confirmacion del pedido
+
+### Verificacion del pago
+
+Una sesion de pago solo se autoriza despues de que el plugin consulta el Enlace de Pago en Wompi y encuentra una transaccion aprobada. Esto aplica a los dos caminos que completan un carrito: el storefront completando el carrito despues del redirect, y Medusa procesando el webhook.
+
+- Si el cliente aun no ha pagado, la sesion queda en `pending` y completar el carrito falla. Reintenta cuando el pago este hecho.
+- Si no se puede consultar a Wompi, la autorizacion lanza un error en lugar de asumir exito.
+- Wompi cobra al momento del pago, por lo que una transaccion aprobada se registra en Medusa como capturada.
 
 ### API del Store
 
