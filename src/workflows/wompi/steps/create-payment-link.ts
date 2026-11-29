@@ -2,6 +2,7 @@ import { createStep, StepResponse } from "@medusajs/framework/workflows-sdk";
 import { MedusaError, MedusaErrorTypes, Modules } from "@medusajs/framework/utils";
 import { PaymentSessionDTO } from "@medusajs/framework/types";
 import WompiProviderService from "../../../providers/wompi/service";
+import { WOMPI_PROVIDER_ID } from "../../../lib/payment-session-guard";
 
 type CreatePaymentLinkStepInput = {
   paymentSessionId: string;
@@ -13,7 +14,7 @@ export const createPaymentLinkStep = createStep<CreatePaymentLinkStepInput, Paym
     const wompiProvider = container
       .resolve("payment")
       //@ts-ignore
-      .paymentProviderService_.retrieveProvider("pp_wompi_wompi") as WompiProviderService;
+      .paymentProviderService_.retrieveProvider(WOMPI_PROVIDER_ID) as WompiProviderService;
 
     const paymentModuleService = container.resolve(Modules.PAYMENT);
 

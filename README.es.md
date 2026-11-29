@@ -96,7 +96,7 @@ module.exports = defineConfig({
 | `clientId` | Si | App ID del panel de Wompi |
 | `clientSecret` | Si | API Secret para autenticacion OAuth |
 | `apiSecret` | Si | API Secret para validacion HMAC de webhooks |
-| `sandbox` | No | Usa `false` en produccion para rechazar transacciones de prueba (negocio de Wompi en modo desarrollo). Default: `true` |
+| `sandbox` | No | Usa `false` en produccion para rechazar transacciones de prueba (negocio de Wompi en modo desarrollo). Default: `true`. Debe ser booleano: con variable de entorno usa `process.env.WOMPI_SANDBOX !== "false"` |
 | `defaultRedirectUrl` | No | URL a donde se redirige al cliente despues del pago |
 | `defaultWebhookUrl` | Recomendado | URL del webhook para notificaciones de pago. Wompi exige que cada enlace tenga URL de webhook o correos de notificacion |
 | `defaultFormaPago` | No | Sobreescribe cuales metodos de pago estan habilitados en la pagina de pago |
