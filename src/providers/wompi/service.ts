@@ -87,8 +87,7 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
       }
     }
 
-    // `sandbox: process.env.X` yields the string "false", which is not `false`
-    // and would silently leave test transactions accepted in production.
+    // An env string such as "false" is truthy and would leave test transactions accepted.
     if (options.sandbox !== undefined && typeof options.sandbox !== "boolean") {
       throw new MedusaError(
         MedusaErrorTypes.INVALID_DATA,
@@ -107,11 +106,6 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
     };
   }
 
-  /**
-   * Builds the link request. The amount and the session id are validated here
-   * because Wompi accepts a link without `monto`, and a link whose identifier
-   * is not the session id can be paid but never matched by the webhook.
-   */
   private buildEnlace(sessionId: unknown, amount: unknown, productName?: string): CrearEnlaceDto & { monto: number } {
     if (!nonEmptyString(sessionId)) {
       throw new MedusaError(
@@ -156,7 +150,6 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
     try {
       const response = await this.client_.createPaymentLink(enlaceData);
 
-      // Only provider-chosen values are returned: nothing from input.data is echoed back.
       return {
         id: String(response.idEnlace),
         data: {
@@ -178,16 +171,6 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
     }
   }
 
-  /**
-   * Wompi is auto-capture: the charge happens when the customer completes the
-   * payment on the hosted page. Authorization therefore means "Wompi reports an
-   * approved transaction on this enlace", in which case we return CAPTURED.
-   *
-   * The enlace is always queried, including when Medusa calls this method while
-   * processing a webhook, so a session is never authorized on the caller's word
-   * alone. Without an approved transaction the session stays PENDING and Medusa
-   * refuses to complete the cart.
-   */
   async authorizePayment(input: AuthorizePaymentInput): Promise<AuthorizePaymentOutput> {
     const data = sessionData(input.data);
     const idEnlace = data.idEnlace;
@@ -228,11 +211,8 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
       return { status: PaymentSessionStatus.PENDING, data };
     }
 
-    // Wompi's docs recommend checking that the paid amount matches what was
-    // meant to be charged. `monto` is stored on the session when the link is
-    // created or updated. Only sessions created before that (no `monto` key)
-    // skip the check; a present but invalid value is treated as tampering.
     const paid = Math.max(positiveNumberOrZero(approvedTx.monto), positiveNumberOrZero(approvedTx.montoOriginal));
+    // Sessions created before `monto` was stored have nothing to compare against.
     const hasExpected = data.monto !== undefined;
     const expected = typeof data.monto === "number" ? parseAmount(data.monto) : undefined;
 
@@ -258,7 +238,6 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
     };
   }
 
-  /** Transaction fields are added to the session, but can never replace its identity. */
   private mergeTransaction(data: SessionData, tx: TransaccionCompraOutput, idEnlace: number): SessionData {
     return {
       ...data,
@@ -281,12 +260,6 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
     return transacciones.find((tx): tx is TransaccionCompraOutput => this.isSuccessful(tx));
   }
 
-  /**
-   * Wompi's rule for a successful charge is `esAprobada` and `esReal`. `esReal`
-   * is false for every transaction of a business in development mode, where
-   * Wompi approves any card, so it is only enforced when `sandbox` is `false`.
-   * Both must be the boolean `true`: "false", 1 or {} are not approvals.
-   */
   private isSuccessful(tx: unknown): tx is TransaccionCompraOutput {
     if (!isPlainObject(tx) || tx.esAprobada !== true) {
       return false;
@@ -295,7 +268,7 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
     return this.options_.sandbox === false ? tx.esReal === true : true;
   }
 
-  // No-op: Wompi auto-captures
+  // Wompi captures at payment time.
   async capturePayment(input: CapturePaymentInput): Promise<CapturePaymentOutput> {
     return { data: input.data ?? {} };
   }
@@ -317,10 +290,7 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
     }
   }
 
-  /**
-   * Wompi has no refund API. We record the refund in Medusa for traceability
-   * but the actual fund return must be processed manually via panel.wompi.sv
-   */
+  // Wompi has no refund API: the refund is recorded here and must be processed in the Wompi panel.
   async refundPayment(input: RefundPaymentInput): Promise<RefundPaymentOutput> {
     this.logger_.warn(
       `Wompi: Refund of ${input.amount} registered in Medusa. ` +
@@ -337,16 +307,12 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
     };
   }
 
-  /**
-   * The session's own enlace is the source of truth. `idTransaccion` is only
-   * used when there is no enlace, because Medusa merges storefront-supplied
-   * `data` into the session and that key could name someone else's payment.
-   */
   async getPaymentStatus(input: GetPaymentStatusInput): Promise<GetPaymentStatusOutput> {
     const data = sessionData(input.data);
     const idEnlace = data.idEnlace;
     const idTransaccion = data.idTransaccion;
 
+    // idTransaccion can be storefront-supplied at session creation, so the session's own enlace wins.
     if (isEnlaceId(idEnlace)) {
       try {
         const enlace = await this.client_.getPaymentLink(idEnlace);
@@ -445,8 +411,7 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
         },
       };
     } catch (error) {
-      // Never swallow this: a link left at the previous amount would let the
-      // customer pay an amount that no longer matches the payment session.
+      // Swallowing this would leave the link payable at the previous amount.
       this.logger_.error(`Wompi: Failed to update link ${idEnlace}: ${(error as Error).message}`);
       throw new MedusaError(
         MedusaErrorTypes.UNEXPECTED_STATE,
@@ -469,14 +434,6 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
     return {};
   }
 
-  /**
-   * Webhook listener: /hooks/payment/wompi_wompi
-   * Validates HMAC-SHA256 signature from the `wompi_hash` header,
-   * then maps the transaction result to a Medusa payment action.
-   *
-   * A SUCCESSFUL action only tells Medusa to authorize the session, which calls
-   * authorizePayment and re-checks the enlace with Wompi.
-   */
   async getWebhookActionAndData(
     payload: ProviderWebhookPayload["payload"]
   ): Promise<WebhookActionResult> {
@@ -521,11 +478,6 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
     };
   }
 
-  /**
-   * Verifies `wompi_hash` and returns the payload to act on. When the raw body
-   * is available the payload is parsed from those verified bytes, so the parsed
-   * `data` handed over alongside it is never trusted on its own.
-   */
   protected validateWebhookSignature(data: ProviderWebhookPayload["payload"]): unknown {
     const secret = this.options_.apiSecret;
     if (!nonEmptyString(secret)) {
@@ -556,6 +508,7 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
       throw new MedusaError(MedusaErrorTypes.INVALID_DATA, "Invalid Wompi webhook signature");
     }
 
+    // Act on the verified bytes, not on the separately supplied parsed body.
     if (rawBody === undefined) {
       return data.data;
     }
@@ -567,14 +520,7 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
     }
   }
 
-  /**
-   * Wompi signs the exact bytes it sent, so the HMAC must be computed over the
-   * raw body. Medusa hands it over as a Buffer, which becomes
-   * `{ type: "Buffer", data: number[] }` once the event went through a
-   * serializing event bus (e.g. Redis). Returns undefined when there is no raw
-   * body; the caller then falls back to re-serializing the parsed payload,
-   * which is not guaranteed to be byte-identical.
-   */
+  // Wompi signs the exact bytes sent. A Buffer becomes { type: "Buffer", data } after a serializing event bus.
   private getWebhookRawBody(data: ProviderWebhookPayload["payload"]): string | Buffer | undefined {
     const raw = data.rawData as unknown;
 
@@ -603,7 +549,81 @@ class WompiProviderService extends AbstractPaymentProvider<WompiOptions> {
     return undefined;
   }
 
-  /** Used by the create-payment-link workflow step */
+  // Reuses the session's link while it is payable, so repeated calls never replace it or leave a second one.
+  async resolvePaymentLink(input: {
+    paymentSessionId: string;
+    amount: unknown;
+    data?: unknown;
+  }): Promise<{ reused: boolean; inSync: boolean; data: SessionData }> {
+    const monto = parseAmount(input?.amount);
+    if (monto === undefined || !nonEmptyString(input?.paymentSessionId)) {
+      throw new MedusaError(MedusaErrorTypes.INVALID_DATA, "Wompi: invalid payment session or amount");
+    }
+
+    const data = sessionData(input.data);
+    const idEnlace = data.idEnlace;
+
+    if (isEnlaceId(idEnlace)) {
+      let enlace: EnlacePagoOutput;
+      try {
+        enlace = await this.client_.getPaymentLink(idEnlace);
+      } catch (error) {
+        const message = (error as Error | undefined)?.message ?? String(error);
+        throw new MedusaError(
+          MedusaErrorTypes.UNEXPECTED_STATE,
+          `Failed to check Wompi payment link ${idEnlace}: ${message}`
+        );
+      }
+
+      if (!isPlainObject(enlace) || (enlace.idEnlace !== undefined && enlace.idEnlace !== idEnlace)) {
+        throw new MedusaError(
+          MedusaErrorTypes.UNEXPECTED_STATE,
+          `Failed to check Wompi payment link ${idEnlace}: unexpected response`
+        );
+      }
+
+      if (this.findApprovedTransaction(enlace)) {
+        throw new MedusaError(
+          MedusaErrorTypes.NOT_ALLOWED,
+          "This payment session has already been paid. Complete the cart instead of creating a new payment link."
+        );
+      }
+
+      if (enlace.usable === true) {
+        return {
+          reused: true,
+          inSync: toCents(positiveNumberOrZero(enlace.monto)) === toCents(monto),
+          data: {
+            ...data,
+            idEnlace,
+            urlEnlace: enlace.urlEnlace ?? data.urlEnlace,
+            urlEnlaceLargo: enlace.urlEnlaceLargo ?? data.urlEnlaceLargo,
+            urlQrCodeEnlace: enlace.urlQrCodeEnlace ?? data.urlQrCodeEnlace,
+            estaProductivo: enlace.estaProductivo ?? data.estaProductivo,
+            session_id: input.paymentSessionId,
+            monto,
+          },
+        };
+      }
+    }
+
+    const link = await this.createPaymentLink({ paymentSessionId: input.paymentSessionId, amount: monto });
+
+    return {
+      reused: false,
+      inSync: false,
+      data: {
+        idEnlace: link.idEnlace,
+        urlEnlace: link.urlEnlace,
+        urlEnlaceLargo: link.urlEnlaceLargo,
+        urlQrCodeEnlace: link.urlQrCodeEnlace,
+        estaProductivo: link.estaProductivo,
+        session_id: input.paymentSessionId,
+        monto,
+      },
+    };
+  }
+
   async createPaymentLink(input: { paymentSessionId: string; amount: number; productName?: string }) {
     return this.client_.createPaymentLink(
       this.buildEnlace(input?.paymentSessionId, input?.amount, input?.productName)

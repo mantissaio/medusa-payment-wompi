@@ -2,12 +2,6 @@ import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { createHmac } from "crypto";
 import WompiProviderService from "../service";
 
-/**
- * Adversarial tests: every case here is an attempt to get a payment session
- * authorized, or a webhook accepted, without a matching real payment in Wompi,
- * or to make the provider misbehave on hostile or malformed input.
- */
-
 const SECRET = "test-api-secret";
 
 const buildService = (overrides: Record<string, unknown> = {}) => {
@@ -45,7 +39,6 @@ const approvedBody = (sessionId: unknown = "ps_victim", extra: Record<string, un
   ...extra,
 });
 
-/** Resolves to the webhook action, or "threw" when the payload is rejected. */
 const webhookOutcome = async (service: WompiProviderService, payload: unknown): Promise<string> => {
   try {
     return (await service.getWebhookActionAndData(payload as any)).action;
@@ -54,7 +47,6 @@ const webhookOutcome = async (service: WompiProviderService, payload: unknown): 
   }
 };
 
-/** Resolves to the session status, or "threw" when authorization fails loudly. */
 const authorizeOutcome = async (service: WompiProviderService, data: unknown): Promise<string> => {
   try {
     return (await service.authorizePayment({ data, context: {} } as any)).status;
@@ -101,7 +93,6 @@ describe("adversarial: webhook forgery", () => {
   });
 
   it("rejects a parsed payload that differs from the signed raw body", async () => {
-    // Signature is valid for the raw bytes, but the parsed data names another session.
     const { service } = buildService();
     const forged = { ...data, EnlacePago: { ...data.EnlacePago, IdentificadorEnlaceComercio: "ps_attacker" } };
 
@@ -402,7 +393,6 @@ describe("adversarial: paying less than the order total", () => {
   });
 
   it("documents: montoOriginal counts as the paid amount when it is higher than monto", async () => {
-    // Accepted leniency so points/instalment payments are not rejected. See README.
     expect(await authorizeWith({ monto: 90, montoOriginal: 100 }, 100)).toBe("captured");
     expect(PAID).not.toContain(await authorizeWith({ monto: 90, montoOriginal: 95 }, 100));
   });
@@ -461,8 +451,6 @@ describe("adversarial: getPaymentStatus with client-supplied identifiers", () =>
   beforeEach(() => jest.resetAllMocks());
 
   it("does not report captured from an injected idTransaccion when the session's own link is unpaid", async () => {
-    // Medusa merges client-supplied `data` into the session at creation, so
-    // idTransaccion can be attacker-chosen while idEnlace is provider-set.
     const { service, client } = buildService();
     client.getTransaction.mockResolvedValue({ esAprobada: true, esReal: true, monto: 999, idTransaccion: "tx_other" });
     client.getPaymentLink.mockResolvedValue({ idEnlace: 100, usable: true, transaccionCompra: null, transacciones: [] });
@@ -583,4 +571,110 @@ describe("adversarial: creating and updating links with hostile amounts", () => 
     expect(client.deactivatePaymentLink).not.toHaveBeenCalled();
     expect(client.getPaymentLink).not.toHaveBeenCalled();
   });
+});
+
+describe("adversarial: payment-link route called repeatedly or by a third party", () => {
+  beforeEach(() => jest.resetAllMocks());
+
+  const session = { idEnlace: 100, urlEnlace: "https://lk.wompi.sv/victim", session_id: "ps_victim", monto: 25 };
+
+  it("returns the existing link instead of replacing it", async () => {
+    const { service, client } = buildService();
+    client.getPaymentLink.mockResolvedValue({ idEnlace: 100, usable: true, monto: 25, urlEnlace: session.urlEnlace });
+
+    for (let i = 0; i < 5; i++) {
+      const link = await service.resolvePaymentLink({ paymentSessionId: "ps_victim", amount: 25, data: session });
+      expect(link).toMatchObject({ reused: true, inSync: true });
+      expect(link.data).toMatchObject({ idEnlace: 100, urlEnlace: session.urlEnlace });
+    }
+
+    expect(client.createPaymentLink).not.toHaveBeenCalled();
+  });
+
+  it("refuses a new link when the current one is already paid", async () => {
+    const { service, client } = buildService();
+    client.getPaymentLink.mockResolvedValue({
+      idEnlace: 100,
+      usable: false,
+      transaccionCompra: { esAprobada: true, idTransaccion: "tx", monto: 25 },
+    });
+
+    await expect(
+      service.resolvePaymentLink({ paymentSessionId: "ps_victim", amount: 25, data: session })
+    ).rejects.toThrow("already been paid");
+    expect(client.createPaymentLink).not.toHaveBeenCalled();
+  });
+
+  it("does not create a second link when the current one cannot be checked", async () => {
+    for (const response of [new Error("timeout"), null, "oops", { idEnlace: 999, usable: true }]) {
+      const { service, client } = buildService();
+      if (response instanceof Error) {
+        client.getPaymentLink.mockRejectedValue(response);
+      } else {
+        client.getPaymentLink.mockResolvedValue(response);
+      }
+
+      await expect(
+        service.resolvePaymentLink({ paymentSessionId: "ps_victim", amount: 25, data: session })
+      ).rejects.toThrow();
+      expect(client.createPaymentLink).not.toHaveBeenCalled();
+    }
+  });
+
+  it("creates a new link only when the old one can no longer be paid", async () => {
+    const { service, client } = buildService();
+    client.getPaymentLink.mockResolvedValue({ idEnlace: 100, usable: false, transacciones: [] });
+    client.createPaymentLink.mockResolvedValue({ idEnlace: 101, urlEnlace: "https://lk.wompi.sv/new" });
+
+    const link = await service.resolvePaymentLink({ paymentSessionId: "ps_victim", amount: 25, data: session });
+
+    expect(link).toMatchObject({ reused: false, inSync: false });
+    expect(link.data).toMatchObject({ idEnlace: 101, session_id: "ps_victim", monto: 25 });
+    expect(client.createPaymentLink).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["usable as the string 'true'", "true"], ["usable as 1", 1], ["usable missing", undefined]])(
+    "does not reuse a link with %s",
+    async (_name, usable) => {
+      const { service, client } = buildService();
+      client.getPaymentLink.mockResolvedValue({ idEnlace: 100, usable, monto: 25 });
+      client.createPaymentLink.mockResolvedValue({ idEnlace: 101 });
+
+      const link = await service.resolvePaymentLink({ paymentSessionId: "ps_victim", amount: 25, data: session });
+      expect(link.reused).toBe(false);
+    }
+  );
+
+  it("flags a reused link whose amount drifted from the session so it gets re-synced", async () => {
+    const { service, client } = buildService();
+    client.getPaymentLink.mockResolvedValue({ idEnlace: 100, usable: true, monto: 5 });
+
+    const link = await service.resolvePaymentLink({ paymentSessionId: "ps_victim", amount: 25, data: session });
+
+    expect(link).toMatchObject({ reused: true, inSync: false });
+    expect(link.data.monto).toBe(25);
+  });
+
+  it("ignores a hostile idEnlace in the session and never queries with it", async () => {
+    const { service, client } = buildService();
+    client.createPaymentLink.mockResolvedValue({ idEnlace: 7 });
+
+    const link = await service.resolvePaymentLink({
+      paymentSessionId: "ps_1",
+      amount: 25,
+      data: { idEnlace: "100/desactivar" },
+    });
+
+    expect(client.getPaymentLink).not.toHaveBeenCalled();
+    expect(link.data.idEnlace).toBe(7);
+  });
+
+  it.each([["zero", 0], ["NaN", NaN], ["a string", "ten"], ["missing", undefined]])(
+    "refuses amount %s",
+    async (_name, amount) => {
+      const { service, client } = buildService();
+      await expect(service.resolvePaymentLink({ paymentSessionId: "ps_1", amount, data: {} })).rejects.toThrow();
+      expect(client.createPaymentLink).not.toHaveBeenCalled();
+    }
+  );
 });

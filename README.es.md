@@ -154,6 +154,8 @@ Una sesion de pago solo se autoriza despues de que el plugin consulta el Enlace 
 
 ### API del Store
 
+La ruta es idempotente: devuelve el enlace actual de la sesion mientras Wompi lo reporte como pagable, y solo crea uno nuevo cuando no existe o el anterior ya no se puede pagar. Rechaza sesiones que no son sesiones pendientes de Wompi, y sesiones cuyo enlace ya fue pagado.
+
 **POST** `/store/wompi/payment-link`
 
 Request:

@@ -154,6 +154,8 @@ A payment session is only authorized after the plugin queries the Enlace de Pago
 
 ### Store API
 
+The route is idempotent: it returns the session's current link while Wompi reports it payable, and only creates a new one when there is none or the old one can no longer be paid. It refuses sessions that are not pending Wompi sessions, and sessions whose link is already paid.
+
 **POST** `/store/wompi/payment-link`
 
 Request:
